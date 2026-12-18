@@ -4,6 +4,15 @@
 
 [advisories]
 yanked = "deny"
+# Chaque exception est une décision datée, avec sa raison et ce qui la lève.
+ignore = [
+    # Décision du propriétaire, 18 décembre 2026 : chrono est déclaré non
+    # maintenu, sans faille connue ni version corrigée. L'orchestrateur et le
+    # back-office de V2 le gardent : sqlx 0.9 et async-graphql 7.2 n'ont en
+    # commun que `time` pour le remplacer, une migration de toutes les dates
+    # reportée à plus tard. À retirer quand les deux dépôts l'auront faite.
+    { id = "RUSTSEC-2026-0543", reason = "chrono non maintenu, gardé par décision du 18 décembre 2026 en attendant la migration vers time" },
+]
 
 [licenses]
 # Licences permissives acceptées sans revue. Toute autre licence fait échouer
