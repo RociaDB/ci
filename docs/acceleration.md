@@ -123,6 +123,18 @@ Un verrou PostgreSQL protège la création, parce que sous nextest chaque test e
 un processus. Un test dédié continue de jouer toutes les migrations sur une
 base vide : c'est ce que le harnais d'origine voulait garantir.
 
+Mesuré ensuite sur 110 tests de stockage d'`orchestrator`, quatre de front :
+le gabarit seul ne suffit pas, parce que le reste du temps part dans les
+écritures disque de PostgreSQL. Le PostgreSQL de test du modèle démarre donc
+sans synchronisation disque (`fsync`, `synchronous_commit` et
+`full_page_writes` éteints) : cette base ne vit que le temps du job.
+
+| Harnais | Serveur | Durée |
+|---|---|---|
+| migrations à chaque test | sans synchronisation | 74 s |
+| gabarit cloné | ordinaire | 75 s |
+| gabarit cloné | sans synchronisation | 42 s |
+
 ### 6 · `rocia-db-core` sur le modèle commun : des jobs en plus
 
 Le modèle Rust gagne un input `extra_jobs` : une liste de `{name, run}`, chacun

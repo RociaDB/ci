@@ -198,6 +198,11 @@ jobs:
           # suite qui ouvre beaucoup de bases jetables en parallèle épuisait la
           # mémoire partagée de PostgreSQL (« could not resize shared memory
           # segment … No space left on device »).
+          # fsync, synchronous_commit et full_page_writes éteints : cette base ne
+          # vit que le temps du job, et attendre le disque à chaque COMMIT et à
+          # chaque CREATE DATABASE doublait presque la durée d'une suite qui en
+          # ouvre des centaines (mesuré le 19 décembre 2026 : 75 s contre 42 s
+          # sur 110 tests de stockage d'orchestrator).
           # Un ci-postgres laissé par un job coupé (le runner arrêté avant son
           # ramassage) refuserait son nom au suivant.
           docker rm --force --volumes ci-postgres >/dev/null 2>&1 || true
@@ -207,7 +212,8 @@ jobs:
             --env POSTGRES_PASSWORD=postgres \
             --env POSTGRES_INITDB_ARGS="$INITDB_ARGS" \
             --publish 127.0.0.1:5432:5432 \
-            "$IMAGE"
+            "$IMAGE" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # Par TCP (-h 127.0.0.1) : l'initialisation de l'image démarre d'abord
           # un serveur provisoire, qui n'écoute que sur sa socket, puis l'arrête
           # et démarre le vrai. Interrogé par la socket, le provisoire passait
