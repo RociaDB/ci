@@ -1,5 +1,10 @@
 # Rust — gate de qualité. Appelé sur PR par le stub du dépôt, et sur main par _rust-main.yml.
 # Nom de job figé : quality sert de required status check.
+#
+# Les décisions du 19 décembre 2026 (docs/acceleration.md) : la couverture est
+# éteinte par défaut, une PR de version ne rejoue pas la suite, le cache de
+# compilation est sccache quand le runner en donne l'adresse, et un dépôt peut
+# ajouter ses propres jobs (extra_jobs).
 name: rust · quality
 
 on:
@@ -9,6 +14,10 @@ on:
         description: 'Label du runner. ubuntu-latest pour les dépôts publics, rocia2 pour les privés.'
         type: string
         default: ubuntu-latest
+      toolchain:
+        description: 'Chaîne Rust du gate : stable, ou une version épinglée (ex. 1.91).'
+        type: string
+        default: stable
       compat_versions:
         description: 'Tableau JSON de toolchains supplémentaires, ex. ["1.85","beta"]. [] désactive le job compat.'
         type: string
@@ -17,6 +26,13 @@ on:
         description: 'Exécuter cargo-deny. Non bloquant pendant la stabilisation.'
         type: boolean
         default: true
+      coverage:
+        description: >
+          Mesurer la couverture (cargo-llvm-cov). Éteinte par défaut : elle
+          impose une seconde compilation complète, et rien ne lit son rapport
+          tant que Sonar n'est pas branché.
+        type: boolean
+        default: false
       protoc:
         description: "Installer protoc. Nécessaire dès qu'un build.rs compile des .proto (tonic)."
         type: boolean
@@ -35,6 +51,33 @@ on:
         description: "Contrôles propres au dépôt, exécutés si le fichier existe et est exécutable."
         type: string
         default: scripts/ci-gates.sh
+      setup_script:
+        description: >-
+          Préparation propre au dépôt, exécutée avant toute compilation dans
+          quality et dans chaque job en plus, si le fichier existe et est
+          exécutable : paquets système manquants, variables écrites dans
+          $GITHUB_ENV (un compilateur C++, ses options).
+        type: string
+        default: scripts/ci-setup.sh
+      test_args:
+        description: >-
+          Ce que cargo nextest reçoit. Un dépôt dont un binaire de test n'est
+          pas fait pour nextest (cucumber) restreint ici : --workspace --lib --bins.
+        type: string
+        default: '--workspace --all-features'
+      extra_jobs:
+        description: >-
+          Jobs en plus, propres au dépôt : tableau JSON d'objets {name, run}.
+          Chacun tourne dans son propre job, sur son propre runner, avec la même
+          mise en place que quality (chaîne Rust, cache, protoc) ; « run » est
+          une commande du dépôt, lancée par bash depuis sa racine, GH_TOKEN
+          fourni. Défaut [] : aucun.
+        type: string
+        default: '[]'
+    outputs:
+      raccourci:
+        description: "« true » quand seuls des fichiers de version ont changé : la suite n'a pas été rejouée."
+        value: ${{ jobs.quality.outputs.raccourci }}
 
 permissions: {}
 
@@ -43,6 +86,8 @@ jobs:
     runs-on: ${{ inputs.runs_on }}
     permissions:
       contents: read
+    outputs:
+      raccourci: ${{ steps.version.outputs.actif }}
     env:
       NEXTEST_PROFILE: ci
       # Les macros sqlx interrogeraient sinon la base au moment de compiler,
@@ -51,26 +96,127 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Une PR de version (release-please) ne change que des numéros : le code
+      # est celui que la fusion d'avant a testé. Le job passe alors au vert
+      # sans compiler ni tester — il garde son nom, la protection de branche ne
+      # voit pas la différence. Tout autre changement, jusqu'à une ligne de
+      # Cargo.toml qui n'est pas une ligne `version = "…"`, rejoue la suite.
+      # Le même calcul est écrit dans le job extra : un workflow appelé ne
+      # peut pas partager une étape sans une action publiée à part.
+      - name: raccourci de version
+        id: version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          actif=false
+          if [ -n "$BASE" ] && ! [[ "$BASE" =~ ^0+$ ]] \
+             && git fetch --quiet --depth=1 origin "$BASE" 2>/dev/null; then
+            fichiers=$(git diff --name-only "$BASE" HEAD)
+            if [ -n "$fichiers" ]; then
+              actif=true
+              while IFS= read -r fichier; do
+                case "$fichier" in
+                  CHANGELOG.md|*/CHANGELOG.md|.release-please-manifest.json) ;;
+                  Cargo.toml|*/Cargo.toml|Cargo.lock)
+                    if git diff -U0 "$BASE" HEAD -- "$fichier" \
+                        | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' \
+                        | grep -qvE '^[+-][[:space:]]*version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+[^"]*"[[:space:]]*$'; then
+                      echo "$fichier change autre chose qu'une version : la suite est rejouée."
+                      actif=false
+                    fi ;;
+                  *)
+                    actif=false ;;
+                esac
+              done <<<"$fichiers"
+            fi
+          fi
+          if [ "$actif" = true ]; then
+            echo "::notice title=PR de version::seuls des fichiers de version ont changé, la suite n'est pas rejouée."
+          fi
+          echo "actif=$actif" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        if: ${{ steps.version.outputs.actif != 'true' }}
         with:
+          toolchain: ${{ inputs.toolchain }}
           components: rustfmt, clippy, llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+
+      # Le cache de compilation. Sur un runner jetable, rien ne survit au job :
+      # sccache range ce qu'il compile dans un stockage objet, dont l'adresse
+      # et les identifiants viennent de l'environnement du runner — jamais de
+      # ce dépôt, qui est public. Sans eux (un runner GitHub), ou si le
+      # stockage ne répond pas, on garde Swatinem/rust-cache.
+      - name: sccache — le runner en donne-t-il l'adresse ?
+        id: adresse
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "connue=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "connue=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: taiki-e/install-action@v2
+        if: ${{ steps.adresse.outputs.connue == 'true' }}
+        with:
+          tool: sccache
+      - name: sccache — le stockage répond-il ?
+        id: sccache
+        if: ${{ steps.adresse.outputs.connue == 'true' }}
+        env:
+          # Le serveur de sccache s'arrête de lui-même après dix minutes sans
+          # compilation : une suite de tests plus longue le trouvait éteint, et
+          # le bilan de fin de job repartait de zéro (vu le 19 décembre 2026).
+          SCCACHE_IDLE_TIMEOUT: '0'
+        run: |
+          # --show-stats démarre le serveur s'il ne tourne pas, et le retrouve s'il
+          # tourne déjà (un runner qui garde son disque) ; --start-server dit pourquoi
+          # quand le stockage refuse.
+          if sccache --show-stats >/dev/null 2>&1 || sccache --start-server; then
+            {
+              echo "RUSTC_WRAPPER=sccache"
+              # L'état incrémental ne se met pas en cache, et le runner est jetable.
+              echo "CARGO_INCREMENTAL=0"
+            } >> "$GITHUB_ENV"
+            echo "actif=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=sccache::le stockage du cache ne répond pas, ce job compile sans lui."
+            echo "actif=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.version.outputs.actif != 'true' && steps.sccache.outputs.actif != 'true' }}
+
+      - uses: taiki-e/install-action@v2
+        if: ${{ steps.version.outputs.actif != 'true' }}
         with:
           tool: cargo-nextest,cargo-llvm-cov,cargo-deny
 
       # protoc est la seule dépendance de la chaîne Rust que cargo n'installe
       # pas : sans elle, un crate qui engendre du code gRPC ne compile pas.
       - uses: arduino/setup-protoc@v3
-        if: ${{ inputs.protoc }}
+        if: ${{ inputs.protoc && steps.version.outputs.actif != 'true' }}
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Point d'extension : ce dont le dépôt a besoin pour compiler et que ce
+      # modèle ne connaît pas. Le script vient du dépôt appelant.
+      - name: préparation du dépôt
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        env:
+          PREPARATION: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          if [ -x "$PREPARATION" ]; then
+            "$PREPARATION"
+          else
+            echo "aucun script de préparation à $PREPARATION"
+          fi
 
       # Un serveur unique pour toute la suite, plutôt qu'un conteneur par
       # binaire ou par test : sur un runner persistant au disque contraint,
       # c'est la différence entre un conteneur et plusieurs centaines.
       - name: PostgreSQL de test
-        if: ${{ inputs.postgres != '' }}
+        if: ${{ inputs.postgres != '' && steps.version.outputs.actif != 'true' }}
         env:
           IMAGE: ${{ inputs.postgres }}
           INITDB_ARGS: ${{ inputs.postgres_initdb_args }}
@@ -85,6 +231,11 @@ jobs:
           # suite qui ouvre beaucoup de bases jetables en parallèle épuisait la
           # mémoire partagée de PostgreSQL (« could not resize shared memory
           # segment … No space left on device »).
+          # fsync, synchronous_commit et full_page_writes éteints : cette base ne
+          # vit que le temps du job, et attendre le disque à chaque COMMIT et à
+          # chaque CREATE DATABASE doublait presque la durée d'une suite qui en
+          # ouvre des centaines (mesuré le 19 décembre 2026 : 75 s contre 42 s
+          # sur 110 tests de stockage d'orchestrator).
           # Un ci-postgres laissé par un job coupé (le runner arrêté avant son
           # ramassage) refuserait son nom au suivant.
           docker rm --force --volumes ci-postgres >/dev/null 2>&1 || true
@@ -94,7 +245,8 @@ jobs:
             --env POSTGRES_PASSWORD=postgres \
             --env POSTGRES_INITDB_ARGS="$INITDB_ARGS" \
             --publish 127.0.0.1:5432:5432 \
-            "$IMAGE"
+            "$IMAGE" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # Par TCP (-h 127.0.0.1) : l'initialisation de l'image démarre d'abord
           # un serveur provisoire, qui n'écoute que sur sa socket, puis l'arrête
           # et démarre le vrai. Interrogé par la socket, le provisoire passait
@@ -118,18 +270,27 @@ jobs:
       # Chaînés en !cancelled() : un échec de format n'empêche pas de voir
       # les erreurs de clippy et de tests dans la même exécution.
       - name: format
+        if: ${{ steps.version.outputs.actif != 'true' }}
         run: cargo fmt --all --check
       - name: clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' }}
         run: cargo clippy --all-targets --all-features -- -D warnings
+      # Sans couverture, les tests se compilent une fois, sans instrumentation.
+      - name: tests
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' && !inputs.coverage }}
+        env:
+          ARGUMENTS: ${{ inputs.test_args }}
+        run: cargo nextest run $ARGUMENTS
       - name: tests + couverture
-        if: ${{ !cancelled() }}
-        run: cargo llvm-cov nextest --workspace --all-features --lcov --output-path coverage.lcov
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' && inputs.coverage }}
+        env:
+          ARGUMENTS: ${{ inputs.test_args }}
+        run: cargo llvm-cov nextest $ARGUMENTS --lcov --output-path coverage.lcov
 
       # Point d'extension : les critères d'arrêt propres au dépôt restent dans
       # le dépôt, le workflow ne fait que les appeler.
       - name: contrôles du dépôt
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' }}
         env:
           GATES: ${{ inputs.gates_script }}
         run: |
@@ -141,14 +302,18 @@ jobs:
           fi
 
       - name: audit des dépendances
-        if: ${{ !cancelled() && inputs.audit }}
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' && inputs.audit }}
         continue-on-error: true
         run: |
           curl -fsSL https://raw.githubusercontent.com/RociaDB/ci/v1/config/deny.toml -o "$RUNNER_TEMP/deny.toml"
           cargo deny --config "$RUNNER_TEMP/deny.toml" check
 
+      - name: sccache — ce qu'il a servi
+        if: ${{ !cancelled() && steps.sccache.outputs.actif == 'true' }}
+        run: sccache --show-stats
+
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.version.outputs.actif != 'true' }}
         with:
           name: test-results
           path: |
@@ -165,6 +330,131 @@ jobs:
       - name: ramassage
         if: ${{ always() && inputs.postgres != '' }}
         run: docker rm --force --volumes ci-postgres || true
+
+  # Les jobs propres au dépôt (extra_jobs). Un job par entrée : chacun prend
+  # son runner, et un échec porte le nom de ce qui a échoué. Même mise en place
+  # que quality, écrite une seconde fois (voir la note du raccourci).
+  extra:
+    if: ${{ inputs.extra_jobs != '[]' }}
+    name: ${{ matrix.job.name }}
+    runs-on: ${{ inputs.runs_on }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.extra_jobs) }}
+    env:
+      # Pour un script qui télécharge un binaire publié (gh release download).
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: raccourci de version
+        id: version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          actif=false
+          if [ -n "$BASE" ] && ! [[ "$BASE" =~ ^0+$ ]] \
+             && git fetch --quiet --depth=1 origin "$BASE" 2>/dev/null; then
+            fichiers=$(git diff --name-only "$BASE" HEAD)
+            if [ -n "$fichiers" ]; then
+              actif=true
+              while IFS= read -r fichier; do
+                case "$fichier" in
+                  CHANGELOG.md|*/CHANGELOG.md|.release-please-manifest.json) ;;
+                  Cargo.toml|*/Cargo.toml|Cargo.lock)
+                    if git diff -U0 "$BASE" HEAD -- "$fichier" \
+                        | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' \
+                        | grep -qvE '^[+-][[:space:]]*version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+[^"]*"[[:space:]]*$'; then
+                      actif=false
+                    fi ;;
+                  *)
+                    actif=false ;;
+                esac
+              done <<<"$fichiers"
+            fi
+          fi
+          echo "actif=$actif" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        with:
+          toolchain: ${{ inputs.toolchain }}
+          components: rustfmt, clippy
+
+      - name: sccache — le runner en donne-t-il l'adresse ?
+        id: adresse
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "connue=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "connue=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: taiki-e/install-action@v2
+        if: ${{ steps.adresse.outputs.connue == 'true' }}
+        with:
+          tool: sccache
+      - name: sccache — le stockage répond-il ?
+        id: sccache
+        if: ${{ steps.adresse.outputs.connue == 'true' }}
+        env:
+          # Le serveur de sccache s'arrête de lui-même après dix minutes sans
+          # compilation : une suite de tests plus longue le trouvait éteint, et
+          # le bilan de fin de job repartait de zéro (vu le 19 décembre 2026).
+          SCCACHE_IDLE_TIMEOUT: '0'
+        run: |
+          # --show-stats démarre le serveur s'il ne tourne pas, et le retrouve s'il
+          # tourne déjà (un runner qui garde son disque) ; --start-server dit pourquoi
+          # quand le stockage refuse.
+          if sccache --show-stats >/dev/null 2>&1 || sccache --start-server; then
+            {
+              echo "RUSTC_WRAPPER=sccache"
+              echo "CARGO_INCREMENTAL=0"
+            } >> "$GITHUB_ENV"
+            echo "actif=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=sccache::le stockage du cache ne répond pas, ce job compile sans lui."
+            echo "actif=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.version.outputs.actif != 'true' && steps.sccache.outputs.actif != 'true' }}
+        with:
+          key: ${{ matrix.job.name }}
+
+      - uses: arduino/setup-protoc@v3
+        if: ${{ inputs.protoc && steps.version.outputs.actif != 'true' }}
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Point d'extension : ce dont le dépôt a besoin pour compiler et que ce
+      # modèle ne connaît pas. Le script vient du dépôt appelant.
+      - name: préparation du dépôt
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        env:
+          PREPARATION: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          if [ -x "$PREPARATION" ]; then
+            "$PREPARATION"
+          else
+            echo "aucun script de préparation à $PREPARATION"
+          fi
+
+      # La commande vient du fichier d'appel du dépôt, pas d'une PR de fork :
+      # elle passe par l'environnement, jamais par l'expansion du workflow.
+      - name: ${{ matrix.job.name }}
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        env:
+          COMMANDE: ${{ matrix.job.run }}
+        run: bash -euo pipefail -c "$COMMANDE"
+
+      - name: sccache — ce qu'il a servi
+        if: ${{ !cancelled() && steps.sccache.outputs.actif == 'true' }}
+        run: sccache --show-stats
 
   compat:
     if: ${{ inputs.compat_versions != '[]' }}
@@ -190,6 +480,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --all-features
+      - run: cargo nextest run $ARGUMENTS
         env:
+          ARGUMENTS: ${{ inputs.test_args }}
           SQLX_OFFLINE: 'true'

@@ -1,5 +1,12 @@
 # Runner self-hosted `rocia2`
 
+> **19 décembre 2026 · les runners sont jetables.** Le label `rocia2` est
+> désormais porté par un jeu de runners ARC sur un cluster Kubernetes : un
+> runner par job, sur un gros nœud créé à la demande et supprimé ensuite,
+> jusqu'à quatre de front. Rien ne survit à un job. Le détail et ce que cela
+> change dans les workflows : [`acceleration.md`](acceleration.md). Ce qui suit
+> décrit le runner persistant d'avant, et reste vrai pour qui en relance un.
+
 ## État
 
 Depuis le 22 novembre 2026, le label `rocia2` est porté par **`ovh-ci-1`**, une

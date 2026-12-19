@@ -28,6 +28,7 @@ jobs:
 | [`docs/secrets.md`](docs/secrets.md) | Secrets d'organisation et leurs portées |
 | [`docs/images-en-plus-et-helm.md`](docs/images-en-plus-et-helm.md) | Images en plus d'un dépôt Rust (`extra_images`) et publication des charts Helm |
 | [`docs/runner.md`](docs/runner.md) | Runner `rocia2` et contraintes associées |
+| [`docs/acceleration.md`](docs/acceleration.md) | Runners jetables, cache `sccache`, couverture, PR de version, jobs en plus (19 décembre 2026) |
 
 ## Structure
 
@@ -41,6 +42,8 @@ jobs:
   _pr-title.yml        lint du titre de PR — c'est lui que release-please lit
   maintenance-runner.yml  ménage hebdomadaire de rocia2 (sélectif ; complet sur option)
   selftest-app-token.yml  à la demande : vérifie le jeton de la GitHub App de release-please
+runner/
+  Dockerfile           image des runners jetables rocia2 (chaîne Rust, outils cargo, sccache)
 actions/
   squash-tm-publish/   action composite enveloppant le script de publication
 scripts/squash_tm/     lecture JUnit, normalisation des références, publication

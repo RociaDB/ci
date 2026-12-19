@@ -13,10 +13,34 @@ on:
         description: 'Label du runner. ubuntu-latest pour les dépôts publics, rocia2 pour les privés.'
         type: string
         default: ubuntu-latest
+      toolchain:
+        description: 'Chaîne Rust du gate : stable, ou une version épinglée (ex. 1.91).'
+        type: string
+        default: stable
       audit:
         description: 'Exécuter cargo-deny dans le gate de qualité.'
         type: boolean
         default: true
+      coverage:
+        description: >
+          Mesurer la couverture dans le gate. Éteinte par défaut ; sonar: true
+          la rallume de lui-même, puisque Sonar lit coverage.lcov.
+        type: boolean
+        default: false
+      setup_script:
+        description: 'Préparation propre au dépôt, avant toute compilation (voir _rust-quality.yml).'
+        type: string
+        default: scripts/ci-setup.sh
+      test_args:
+        description: 'Ce que cargo nextest reçoit (voir _rust-quality.yml).'
+        type: string
+        default: '--workspace --all-features'
+      extra_jobs:
+        description: >-
+          Jobs en plus, propres au dépôt : tableau JSON d'objets {name, run},
+          passé tel quel au gate de qualité. Défaut [] : aucun.
+        type: string
+        default: '[]'
       protoc:
         description: "Installer protoc. Nécessaire dès qu'un build.rs compile des .proto (tonic)."
         type: boolean
@@ -106,14 +130,21 @@ jobs:
     uses: RociaDB/ci/.github/workflows/_rust-quality.yml@v1
     with:
       runs_on: ${{ inputs.runs_on }}
+      toolchain: ${{ inputs.toolchain }}
       audit: ${{ inputs.audit }}
+      coverage: ${{ inputs.coverage || inputs.sonar }}
+      extra_jobs: ${{ inputs.extra_jobs }}
+      setup_script: ${{ inputs.setup_script }}
+      test_args: ${{ inputs.test_args }}
       protoc: ${{ inputs.protoc }}
       postgres: ${{ inputs.postgres }}
       postgres_initdb_args: ${{ inputs.postgres_initdb_args }}
       gates_script: ${{ inputs.gates_script }}
 
   sonar:
-    if: ${{ inputs.sonar }}
+    # Sur la fusion d'une PR de version, le gate n'a rien rejoué : il n'y a
+    # pas de rapport à lire, et le code est celui de l'analyse d'avant.
+    if: ${{ inputs.sonar && needs.quality.outputs.raccourci != 'true' }}
     needs: quality
     runs-on: ${{ inputs.runs_on }}
     permissions:
@@ -197,6 +228,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+
+      # Swatinem/rust-cache, et pas sccache comme dans le gate de qualité : la
+      # compilation croisée passe par zig, et l'accord de sccache avec ce
+      # compilateur C n'a pas été éprouvé. Un job de publication ne sert pas
+      # d'essai (docs/acceleration.md).
       - uses: Swatinem/rust-cache@v2
       - uses: arduino/setup-protoc@v3
         if: ${{ inputs.protoc }}

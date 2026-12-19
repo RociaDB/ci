@@ -30,6 +30,9 @@ jobs:
       # protoc: true                       # si un build.rs compile des .proto
       # postgres: postgres:18-alpine       # si les tests ont besoin d'une base
       # postgres_initdb_args: '--locale-provider=icu --icu-locale=fr-FR --encoding=UTF8'
+      # coverage: true                     # éteinte par défaut : une seconde compilation, pour un rapport que Sonar seul lit
+      # extra_jobs: >-                     # des jobs en plus, un runner chacun
+      #   [{"name": "bdd", "run": "./ci/run-bdd-tests.sh"}]
 
   main:
     if: github.event_name == 'push'
