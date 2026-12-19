@@ -83,6 +83,9 @@ Chaque dépôt consommateur a donc **deux fichiers** : `pr.yml` et `main.yml`.
 
 ### B1bis — Un seul job par phase, pas un job par gate
 
+> Révisé le 19 décembre 2026 : avec quatre runners de front, un dépôt peut
+> ajouter ses propres jobs (`extra_jobs`). Voir [`acceleration.md`](acceleration.md).
+
 Conséquence directe du runner unique (C3) : des jobs parallèles se sérialisent de
 toute façon, et chacun repaie le checkout et le setup. Les gates (format, lint,
 types, tests) sont donc des **étapes** d'un job `quality` unique, chaînées en
@@ -151,6 +154,9 @@ Input `runs_on` sur tous les workflows, défaut `ubuntu-latest`.
 
 ### C2 / C3 — Un seul runner, plan Free
 
+> Révisé le 19 décembre 2026 : runners jetables, jusqu'à quatre de front.
+> Voir [`acceleration.md`](acceleration.md) et [`runner.md`](runner.md).
+
 Un runner unique signifie **exécution sérialisée**. Trois conséquences appliquées
 dans les templates :
 
@@ -187,6 +193,9 @@ Audit et couverture non bloquants au démarrage (`continue-on-error`), à resser
 après un mois de stabilisation.
 
 ### D2 — Couverture : pas de seuil global
+
+> Révisé le 19 décembre 2026 : dans le modèle Rust, la couverture est éteinte
+> par défaut (input `coverage`), tant que rien ne lit son rapport.
 
 Seuil sur le new code uniquement, via `diff-cover` (Sonar Community ne le fait pas).
 Désactivé au démarrage, activé dépôt par dépôt.
