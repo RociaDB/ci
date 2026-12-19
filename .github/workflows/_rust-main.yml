@@ -27,6 +27,14 @@ on:
           la rallume de lui-même, puisque Sonar lit coverage.lcov.
         type: boolean
         default: false
+      setup_script:
+        description: 'Préparation propre au dépôt, avant toute compilation (voir _rust-quality.yml).'
+        type: string
+        default: scripts/ci-setup.sh
+      test_args:
+        description: 'Ce que cargo nextest reçoit (voir _rust-quality.yml).'
+        type: string
+        default: '--workspace --all-features'
       extra_jobs:
         description: >-
           Jobs en plus, propres au dépôt : tableau JSON d'objets {name, run},
@@ -126,6 +134,8 @@ jobs:
       audit: ${{ inputs.audit }}
       coverage: ${{ inputs.coverage || inputs.sonar }}
       extra_jobs: ${{ inputs.extra_jobs }}
+      setup_script: ${{ inputs.setup_script }}
+      test_args: ${{ inputs.test_args }}
       protoc: ${{ inputs.protoc }}
       postgres: ${{ inputs.postgres }}
       postgres_initdb_args: ${{ inputs.postgres_initdb_args }}
