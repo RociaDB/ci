@@ -25,6 +25,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       curl git ca-certificates unzip openssl jq python3 \
     && rm -rf /var/lib/apt/lists/*
 
+# docker compose : l'image de base porte le client docker et buildx, pas
+# compose, et les scripts de rocia-db-core montent TiKV et Valkey avec lui —
+# sans ce greffon, `docker compose up -d` tombe sur « unknown shorthand flag »
+# (vu le 19 décembre 2026 sur RociaDB/rocia-db-core#154).
+ARG COMPOSE_VERSION=v5.8.1
+RUN mkdir -p /usr/local/lib/docker/cli-plugins \
+    && curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
+         -o /usr/local/lib/docker/cli-plugins/docker-compose \
+    && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
 # mise (binaire global)
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
