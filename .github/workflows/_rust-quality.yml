@@ -149,6 +149,11 @@ jobs:
       - name: sccache — le stockage répond-il ?
         id: sccache
         if: ${{ steps.adresse.outputs.connue == 'true' }}
+        env:
+          # Le serveur de sccache s'arrête de lui-même après dix minutes sans
+          # compilation : une suite de tests plus longue le trouvait éteint, et
+          # le bilan de fin de job repartait de zéro (vu le 19 décembre 2026).
+          SCCACHE_IDLE_TIMEOUT: '0'
         run: |
           # --show-stats démarre le serveur s'il ne tourne pas, et le retrouve s'il
           # tourne déjà (un runner qui garde son disque) ; --start-server dit pourquoi
@@ -364,6 +369,11 @@ jobs:
       - name: sccache — le stockage répond-il ?
         id: sccache
         if: ${{ steps.adresse.outputs.connue == 'true' }}
+        env:
+          # Le serveur de sccache s'arrête de lui-même après dix minutes sans
+          # compilation : une suite de tests plus longue le trouvait éteint, et
+          # le bilan de fin de job repartait de zéro (vu le 19 décembre 2026).
+          SCCACHE_IDLE_TIMEOUT: '0'
         run: |
           # --show-stats démarre le serveur s'il ne tourne pas, et le retrouve s'il
           # tourne déjà (un runner qui garde son disque) ; --start-server dit pourquoi
