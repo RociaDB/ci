@@ -143,6 +143,12 @@ lancé dans son propre job, sur son propre runner, avec la même mise en place
 profils réduits, BDD, montée de version, images, TiKV, Valkey — qui restent
 chez lui, dans son dossier `ci/`.
 
+Deux autres inputs servent ce que core a de particulier, et restent utiles aux
+autres : `setup_script`, un script du dépôt lancé avant toute compilation
+(chez core : clang et les options C++ de RocksDB), et `test_args`, ce que
+`cargo nextest` reçoit (chez core `--workspace --lib --bins`, parce que sa
+suite BDD est un binaire cucumber que nextest ne sait pas lister).
+
 - **Écarté, A** : un modèle réservé à core. C'est un déménagement, pas une mise
   en commun.
 - **Écarté, B** : tout dans `scripts/ci-gates.sh`. Un seul job, donc plus de

@@ -51,6 +51,20 @@ on:
         description: "Contrôles propres au dépôt, exécutés si le fichier existe et est exécutable."
         type: string
         default: scripts/ci-gates.sh
+      setup_script:
+        description: >-
+          Préparation propre au dépôt, exécutée avant toute compilation dans
+          quality et dans chaque job en plus, si le fichier existe et est
+          exécutable : paquets système manquants, variables écrites dans
+          $GITHUB_ENV (un compilateur C++, ses options).
+        type: string
+        default: scripts/ci-setup.sh
+      test_args:
+        description: >-
+          Ce que cargo nextest reçoit. Un dépôt dont un binaire de test n'est
+          pas fait pour nextest (cucumber) restreint ici : --workspace --lib --bins.
+        type: string
+        default: '--workspace --all-features'
       extra_jobs:
         description: >-
           Jobs en plus, propres au dépôt : tableau JSON d'objets {name, run}.
@@ -184,6 +198,20 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Point d'extension : ce dont le dépôt a besoin pour compiler et que ce
+      # modèle ne connaît pas. Le script vient du dépôt appelant.
+      - name: préparation du dépôt
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        env:
+          PREPARATION: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          if [ -x "$PREPARATION" ]; then
+            "$PREPARATION"
+          else
+            echo "aucun script de préparation à $PREPARATION"
+          fi
+
       # Un serveur unique pour toute la suite, plutôt qu'un conteneur par
       # binaire ou par test : sur un runner persistant au disque contraint,
       # c'est la différence entre un conteneur et plusieurs centaines.
@@ -250,10 +278,14 @@ jobs:
       # Sans couverture, les tests se compilent une fois, sans instrumentation.
       - name: tests
         if: ${{ !cancelled() && steps.version.outputs.actif != 'true' && !inputs.coverage }}
-        run: cargo nextest run --workspace --all-features
+        env:
+          ARGUMENTS: ${{ inputs.test_args }}
+        run: cargo nextest run $ARGUMENTS
       - name: tests + couverture
         if: ${{ !cancelled() && steps.version.outputs.actif != 'true' && inputs.coverage }}
-        run: cargo llvm-cov nextest --workspace --all-features --lcov --output-path coverage.lcov
+        env:
+          ARGUMENTS: ${{ inputs.test_args }}
+        run: cargo llvm-cov nextest $ARGUMENTS --lcov --output-path coverage.lcov
 
       # Point d'extension : les critères d'arrêt propres au dépôt restent dans
       # le dépôt, le workflow ne fait que les appeler.
@@ -398,6 +430,20 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Point d'extension : ce dont le dépôt a besoin pour compiler et que ce
+      # modèle ne connaît pas. Le script vient du dépôt appelant.
+      - name: préparation du dépôt
+        if: ${{ steps.version.outputs.actif != 'true' }}
+        env:
+          PREPARATION: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          if [ -x "$PREPARATION" ]; then
+            "$PREPARATION"
+          else
+            echo "aucun script de préparation à $PREPARATION"
+          fi
+
       # La commande vient du fichier d'appel du dépôt, pas d'une PR de fork :
       # elle passe par l'environnement, jamais par l'expansion du workflow.
       - name: ${{ matrix.job.name }}
@@ -434,6 +480,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --all-features
+      - run: cargo nextest run $ARGUMENTS
         env:
+          ARGUMENTS: ${{ inputs.test_args }}
           SQLX_OFFLINE: 'true'
